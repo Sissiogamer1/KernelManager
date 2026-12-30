@@ -61,12 +61,17 @@ fun BypassChargingCard(
     val containerColor = if (enabled) {
         MaterialTheme.colorScheme.primaryContainer
     } else {
-        MaterialTheme.colorScheme.surfaceContainerHigh
+        MaterialTheme.colorScheme.surfaceContainerLow
     }
     val contentColor = if (enabled) {
         MaterialTheme.colorScheme.onPrimaryContainer
     } else {
         MaterialTheme.colorScheme.onSurface
+    }
+    val supportingColor = if (enabled) {
+        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f)
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
     }
     val stateContainerColor = when {
         visualState == BypassVisualState.Active -> MaterialTheme.colorScheme.primary
@@ -143,7 +148,7 @@ fun BypassChargingCard(
                     Text(
                         text = "Kernel-managed charging pause",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = contentColor.copy(alpha = 0.72f),
+                        color = supportingColor,
                     )
                 }
                 Switch(
@@ -167,7 +172,7 @@ fun BypassChargingCard(
                 Text(
                     text = info.bypassDiagnostics,
                     style = MaterialTheme.typography.labelSmall,
-                    color = contentColor.copy(alpha = 0.68f),
+                    color = supportingColor,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -175,7 +180,7 @@ fun BypassChargingCard(
             Text(
                 text = "Only bypass_charging is written. The kernel handles pause timing and MIVR.",
                 style = MaterialTheme.typography.bodySmall,
-                color = contentColor.copy(alpha = 0.72f),
+                color = supportingColor,
             )
             if (error != null) {
                 Text(
