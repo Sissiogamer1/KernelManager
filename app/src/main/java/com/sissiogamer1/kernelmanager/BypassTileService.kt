@@ -21,9 +21,27 @@ class BypassTileService : TileService() {
     private var status: BypassStatus? = null
     private var busy = false
     private var generation = 0
+    private val stateListener: (BypassStatus) -> Unit = { updated ->
+        if (!busy) {
+            generation++
+            status = updated
+            render(updated)
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        BypassStateStore.addListener(stateListener)
+    }
 
     override fun onStartListening() {
         super.onStartListening()
+        if (!busy) {
+            BypassStateStore.load()?.let { cached ->
+                status = cached
+                render(cached)
+            }
+        }
         refresh()
     }
 
@@ -39,6 +57,7 @@ class BypassTileService : TileService() {
                 }
                 if (clickGeneration != generation) return@launch
                 result.onSuccess { updated ->
+                    BypassStateStore.update(updated)
                     status = updated
                     render(updated)
                 }.onFailure { error ->
@@ -61,6 +80,7 @@ class BypassTileService : TileService() {
     }
 
     override fun onDestroy() {
+        BypassStateStore.removeListener(stateListener)
         scope.cancel()
         super.onDestroy()
     }
@@ -72,6 +92,9 @@ class BypassTileService : TileService() {
             try {
                 val updated = withContext(Dispatchers.IO) {
                     loadBypassStatus(TILE_ROOT_TIMEOUT_MS)
+                }
+                if (updated != null) {
+                    BypassStateStore.update(updated)
                 }
                 if (!busy && refreshGeneration == generation && updated != null) {
                     status = updated

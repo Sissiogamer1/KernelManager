@@ -129,6 +129,18 @@ private fun saveMonetColors(context: Context, monetColors: Boolean) {
         .apply()
 }
 
+private fun syncBypassStore(info: KernelInfo) {
+    if (!info.isSuzumi) return
+    BypassStateStore.update(
+        BypassStatus(
+            isSuzumi = true,
+            supported = info.bypassSupported,
+            enabled = info.bypassEnabled,
+            active = info.bypassActive,
+        ),
+    )
+}
+
 @Composable
 private fun KernelManagerApp() {
     val context = LocalContext.current
@@ -160,9 +172,11 @@ private fun KernelManagerApp() {
         if (!basic.isSuzumi) {
             showUnsupportedDialog = true
         } else {
-            kernelInfo = withContext(Dispatchers.IO) {
+            val loaded = withContext(Dispatchers.IO) {
                 loadRootKernelInfo(context, basic)
             }
+            kernelInfo = loaded
+            syncBypassStore(loaded)
             BypassTileService.requestRefresh(context)
         }
     }
@@ -186,6 +200,7 @@ private fun KernelManagerApp() {
                                     loadRootKernelInfo(context, base)
                                 }
                                 kernelInfo = updated
+                                syncBypassStore(updated)
                                 bypassError = null
                                 BypassTileService.requestRefresh(context)
                             }
@@ -219,7 +234,7 @@ private fun KernelManagerApp() {
                 }
                 val status = result.getOrNull()
                 if (status != null) {
-                    kernelInfo = base.copy(
+                    val updated = base.copy(
                         bypassSupported = base.isSuzumi && base.rootAvailable && status.supported,
                         bypassEnabled = status.enabled,
                         bypassActive = status.active,
@@ -227,6 +242,8 @@ private fun KernelManagerApp() {
                             base.bypassDiagnostics
                         },
                     )
+                    kernelInfo = updated
+                    syncBypassStore(updated)
                 } else {
                     bypassError = result.exceptionOrNull()?.message
                         ?: "Unable to update bypass charging"
@@ -235,6 +252,7 @@ private fun KernelManagerApp() {
                     }
                     if (updated != null) {
                         kernelInfo = updated
+                        syncBypassStore(updated)
                     }
                 }
                 BypassTileService.requestRefresh(context)
@@ -255,6 +273,7 @@ private fun KernelManagerApp() {
                 }
                 if (updated != null && updated != kernelInfo) {
                     kernelInfo = updated
+                    syncBypassStore(updated)
                 }
             }
         }
