@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import java.io.File
+import java.util.concurrent.TimeUnit
 
 data class KernelInfo(
     val release: String,
@@ -24,14 +25,33 @@ private data class ShellResult(
     val output: String,
 )
 
-private fun runRoot(script: String): ShellResult {
+private fun runRoot(script: String, timeoutMs: Long = 0): ShellResult {
     return try {
         val process = ProcessBuilder("su", "-c", script)
             .redirectErrorStream(true)
             .start()
-        val output = process.inputStream.bufferedReader().use { it.readText() }.trim()
-        val exit = process.waitFor()
-        ShellResult(exit, output)
+        val output = StringBuilder()
+        val reader = Thread {
+            try {
+                process.inputStream.bufferedReader().use { input ->
+                    output.append(input.readText())
+                }
+            } catch (_: Exception) {
+            }
+        }
+        reader.start()
+        if (timeoutMs > 0) {
+            if (!process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
+                process.destroy()
+                process.destroyForcibly()
+                reader.join(500)
+                return ShellResult(-2, "Root request timed out")
+            }
+        } else {
+            process.waitFor()
+        }
+        reader.join(500)
+        ShellResult(process.exitValue(), output.toString().trim())
     } catch (e: Exception) {
         ShellResult(-1, e.message ?: "su unavailable")
     }
@@ -39,6 +59,13 @@ private fun runRoot(script: String): ShellResult {
 
 private fun firstLine(value: String?): String {
     return value?.lineSequence()?.firstOrNull()?.trim().orEmpty()
+}
+
+private fun flagValue(value: String?): String {
+    return value?.lineSequence()
+        ?.map { it.trim() }
+        ?.lastOrNull { it == "1" || it == "0" }
+        .orEmpty()
 }
 
 private fun runCommand(vararg command: String): String {
@@ -266,7 +293,7 @@ data class BypassStatus(
     val active: Boolean,
 )
 
-fun loadBypassStatus(): BypassStatus {
+fun loadBypassStatus(timeoutMs: Long = 0): BypassStatus {
     val procVersion = runCatching { File("/proc/version").readText().trim() }.getOrDefault("")
     val isSuzumi = procVersion.contains("suzumi-gki", ignoreCase = true)
     if (!isSuzumi) {
@@ -288,12 +315,12 @@ fun loadBypassStatus(): BypassStatus {
         "cat /sys/class/power_supply/battery/bypass_charging_active 2>/dev/null",
         "exit 0",
     ).joinToString("\n")
-    val result = runRoot(script)
+    val result = runRoot(script, timeoutMs)
     val parts = result.output.split("__SEP__").map { it.trim() }
     val rootAvailable = parts.getOrNull(0)?.contains("uid=0") == true
-    val supportedRaw = firstLine(parts.getOrNull(1))
-    val enabledRaw = firstLine(parts.getOrNull(2))
-    val activeRaw = firstLine(parts.getOrNull(3))
+    val supportedRaw = flagValue(parts.getOrNull(1))
+    val enabledRaw = flagValue(parts.getOrNull(2))
+    val activeRaw = flagValue(parts.getOrNull(3))
     return BypassStatus(
         isSuzumi = true,
         rootAvailable = rootAvailable,
@@ -303,11 +330,12 @@ fun loadBypassStatus(): BypassStatus {
     )
 }
 
-fun setBypassCharging(enable: Boolean): Result<Unit> {
+fun setBypassCharging(enable: Boolean, timeoutMs: Long = 0): Result<Unit> {
     val value = if (enable) "1" else "0"
     val result = runRoot(
         "echo $value > /sys/class/power_supply/battery/bypass_charging && " +
             "cat /sys/class/power_supply/battery/bypass_charging",
+        timeoutMs,
     )
     if (result.exitCode != 0) {
         val message = result.output.lineSequence().firstOrNull()?.trim().orEmpty()

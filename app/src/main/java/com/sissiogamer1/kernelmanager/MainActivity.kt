@@ -156,6 +156,7 @@ private fun KernelManagerApp() {
             kernelInfo = withContext(Dispatchers.IO) {
                 loadRootKernelInfo(context, basic)
             }
+            BypassTileService.requestRefresh(context)
         }
     }
 
@@ -173,6 +174,7 @@ private fun KernelManagerApp() {
                 kernelInfo = withContext(Dispatchers.IO) {
                     loadRootKernelInfo(context, base)
                 }
+                BypassTileService.requestRefresh(context)
                 if (result.isFailure) {
                     bypassError = result.exceptionOrNull()?.message
                         ?: "Unable to update bypass charging"

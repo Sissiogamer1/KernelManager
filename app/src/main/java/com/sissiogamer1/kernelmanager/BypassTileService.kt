@@ -1,12 +1,16 @@
 package com.sissiogamer1.kernelmanager
 
 import android.app.PendingIntent
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
+import android.util.Log
 import android.widget.Toast
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -29,25 +33,45 @@ class BypassTileService : TileService() {
         if (busy) return
         busy = true
         scope.launch {
-            val current = status ?: withContext(Dispatchers.IO) { loadBypassStatus() }
-            status = current
-            if (!current.supported) {
+            try {
+                val cached = status
+                if (cached != null && !cached.supported) {
+                    openApp()
+                    return@launch
+                }
+                val current = withContext(Dispatchers.IO) {
+                    loadBypassStatus(TILE_ROOT_TIMEOUT_MS)
+                }
+                status = current
+                if (!current.supported) {
+                    render(current)
+                    openApp()
+                    return@launch
+                }
+                val result = withContext(Dispatchers.IO) {
+                    setBypassCharging(!current.enabled, TILE_ROOT_TIMEOUT_MS)
+                }
+                val updated = withContext(Dispatchers.IO) {
+                    loadBypassStatus(TILE_ROOT_TIMEOUT_MS)
+                }
+                status = updated
+                render(updated)
+                if (result.isFailure) {
+                    val message = result.exceptionOrNull()?.message
+                        ?: getString(R.string.tile_bypass_error)
+                    Toast.makeText(applicationContext, message, Toast.LENGTH_SHORT).show()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Bypass toggle failed", e)
+                Toast.makeText(
+                    applicationContext,
+                    e.message ?: getString(R.string.tile_bypass_error),
+                    Toast.LENGTH_SHORT,
+                ).show()
+            } finally {
                 busy = false
-                render(current)
-                openApp()
-                return@launch
-            }
-            val (result, updated) = withContext(Dispatchers.IO) {
-                val toggleResult = setBypassCharging(!current.enabled)
-                toggleResult to loadBypassStatus()
-            }
-            status = updated
-            busy = false
-            render(updated)
-            if (result.isFailure) {
-                val message = result.exceptionOrNull()?.message
-                    ?: getString(R.string.tile_bypass_error)
-                Toast.makeText(applicationContext, message, Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -60,10 +84,18 @@ class BypassTileService : TileService() {
     private fun refresh() {
         if (busy) return
         scope.launch {
-            val updated = withContext(Dispatchers.IO) { loadBypassStatus() }
-            if (!busy) {
-                status = updated
-                render(updated)
+            try {
+                val updated = withContext(Dispatchers.IO) {
+                    loadBypassStatus(TILE_ROOT_TIMEOUT_MS)
+                }
+                if (!busy) {
+                    status = updated
+                    render(updated)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Bypass state refresh failed", e)
             }
         }
     }
@@ -78,10 +110,10 @@ class BypassTileService : TileService() {
             current.enabled -> R.string.tile_bypass_on
             else -> R.string.tile_bypass_off
         }
-        tile.state = when {
-            !current.supported -> Tile.STATE_UNAVAILABLE
-            current.enabled -> Tile.STATE_ACTIVE
-            else -> Tile.STATE_INACTIVE
+        tile.state = if (current.supported && current.enabled) {
+            Tile.STATE_ACTIVE
+        } else {
+            Tile.STATE_INACTIVE
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             tile.subtitle = getString(subtitle)
@@ -104,6 +136,22 @@ class BypassTileService : TileService() {
         } else {
             @Suppress("DEPRECATION")
             startActivityAndCollapse(intent)
+        }
+    }
+
+    companion object {
+        private const val TAG = "BypassTileService"
+        private const val TILE_ROOT_TIMEOUT_MS = 4_000L
+
+        fun requestRefresh(context: Context) {
+            try {
+                TileService.requestListeningState(
+                    context,
+                    ComponentName(context, BypassTileService::class.java),
+                )
+            } catch (e: Exception) {
+                Log.w(TAG, "Unable to request tile refresh", e)
+            }
         }
     }
 }
