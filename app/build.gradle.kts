@@ -25,8 +25,8 @@ android {
         applicationId = "com.sissiogamer1.kernelmanager"
         minSdk = 26
         targetSdk = 37
-        versionCode = 3
-        versionName = "1.1.0"
+        versionCode = 4
+        versionName = "1.0.2"
 
         ndk {
             abiFilters += "arm64-v8a"
