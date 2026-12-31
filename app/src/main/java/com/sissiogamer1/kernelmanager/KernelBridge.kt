@@ -61,13 +61,6 @@ private fun firstLine(value: String?): String {
     return value?.lineSequence()?.firstOrNull()?.trim().orEmpty()
 }
 
-private fun flagValue(value: String?): String {
-    return value?.lineSequence()
-        ?.map { it.trim() }
-        ?.lastOrNull { it == "1" || it == "0" }
-        .orEmpty()
-}
-
 private fun runCommand(vararg command: String): String {
     return try {
         val process = ProcessBuilder(*command)
@@ -287,46 +280,28 @@ fun loadBypassState(base: KernelInfo): KernelInfo {
 
 data class BypassStatus(
     val isSuzumi: Boolean,
-    val rootAvailable: Boolean,
     val supported: Boolean,
     val enabled: Boolean,
     val active: Boolean,
 )
 
-fun loadBypassStatus(timeoutMs: Long = 0): BypassStatus {
+private fun readBatterySysfs(name: String): String {
+    return runCatching {
+        File("/sys/class/power_supply/battery/$name").readText().trim()
+    }.getOrDefault("")
+}
+
+fun loadBypassStatus(): BypassStatus {
     val procVersion = runCatching { File("/proc/version").readText().trim() }.getOrDefault("")
     val isSuzumi = procVersion.contains("suzumi-gki", ignoreCase = true)
-    if (!isSuzumi) {
-        return BypassStatus(
-            isSuzumi = false,
-            rootAvailable = false,
-            supported = false,
-            enabled = false,
-            active = false,
-        )
-    }
-    val script = listOf(
-        "id 2>/dev/null",
-        "echo __SEP__",
-        "cat /sys/class/power_supply/battery/bypass_charging_supported 2>/dev/null",
-        "echo __SEP__",
-        "cat /sys/class/power_supply/battery/bypass_charging 2>/dev/null",
-        "echo __SEP__",
-        "cat /sys/class/power_supply/battery/bypass_charging_active 2>/dev/null",
-        "exit 0",
-    ).joinToString("\n")
-    val result = runRoot(script, timeoutMs)
-    val parts = result.output.split("__SEP__").map { it.trim() }
-    val rootAvailable = parts.getOrNull(0)?.contains("uid=0") == true
-    val supportedRaw = flagValue(parts.getOrNull(1))
-    val enabledRaw = flagValue(parts.getOrNull(2))
-    val activeRaw = flagValue(parts.getOrNull(3))
+    val supported = isSuzumi && readBatterySysfs("bypass_charging_supported") == "1"
+    val enabled = supported && readBatterySysfs("bypass_charging") == "1"
+    val active = supported && readBatterySysfs("bypass_charging_active") == "1"
     return BypassStatus(
-        isSuzumi = true,
-        rootAvailable = rootAvailable,
-        supported = rootAvailable && supportedRaw == "1",
-        enabled = rootAvailable && enabledRaw == "1",
-        active = rootAvailable && activeRaw == "1",
+        isSuzumi = isSuzumi,
+        supported = supported,
+        enabled = enabled,
+        active = active,
     )
 }
 

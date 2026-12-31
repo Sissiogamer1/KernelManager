@@ -34,32 +34,30 @@ class BypassTileService : TileService() {
         busy = true
         scope.launch {
             try {
-                val cached = status
-                if (cached != null && !cached.supported) {
-                    openApp()
-                    return@launch
-                }
-                val current = withContext(Dispatchers.IO) {
-                    loadBypassStatus(TILE_ROOT_TIMEOUT_MS)
-                }
+                val current = withContext(Dispatchers.IO) { loadBypassStatus() }
                 status = current
                 if (!current.supported) {
                     render(current)
+                    Toast.makeText(
+                        applicationContext,
+                        getString(R.string.tile_bypass_unsupported_kernel),
+                        Toast.LENGTH_LONG,
+                    ).show()
                     openApp()
                     return@launch
                 }
                 val result = withContext(Dispatchers.IO) {
                     setBypassCharging(!current.enabled, TILE_ROOT_TIMEOUT_MS)
                 }
-                val updated = withContext(Dispatchers.IO) {
-                    loadBypassStatus(TILE_ROOT_TIMEOUT_MS)
-                }
+                val updated = withContext(Dispatchers.IO) { loadBypassStatus() }
                 status = updated
                 render(updated)
                 if (result.isFailure) {
+                    Log.w(TAG, "Bypass toggle failed: ${result.exceptionOrNull()?.message}")
                     val message = result.exceptionOrNull()?.message
                         ?: getString(R.string.tile_bypass_error)
-                    Toast.makeText(applicationContext, message, Toast.LENGTH_SHORT).show()
+                    Toast.makeText(applicationContext, message, Toast.LENGTH_LONG).show()
+                    openApp()
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -68,7 +66,7 @@ class BypassTileService : TileService() {
                 Toast.makeText(
                     applicationContext,
                     e.message ?: getString(R.string.tile_bypass_error),
-                    Toast.LENGTH_SHORT,
+                    Toast.LENGTH_LONG,
                 ).show()
             } finally {
                 busy = false
@@ -85,9 +83,7 @@ class BypassTileService : TileService() {
         if (busy) return
         scope.launch {
             try {
-                val updated = withContext(Dispatchers.IO) {
-                    loadBypassStatus(TILE_ROOT_TIMEOUT_MS)
-                }
+                val updated = withContext(Dispatchers.IO) { loadBypassStatus() }
                 if (!busy) {
                     status = updated
                     render(updated)
@@ -105,12 +101,12 @@ class BypassTileService : TileService() {
         tile.label = getString(R.string.tile_bypass_label)
         tile.icon = Icon.createWithResource(this, R.drawable.ic_bypass_tile)
         val subtitle = when {
-            !current.supported -> R.string.tile_bypass_unavailable
+            !current.supported -> R.string.tile_bypass_unsupported_kernel
             current.enabled && current.active -> R.string.tile_bypass_paused
             current.enabled -> R.string.tile_bypass_on
             else -> R.string.tile_bypass_off
         }
-        tile.state = if (current.supported && current.enabled) {
+        tile.state = if (current.enabled) {
             Tile.STATE_ACTIVE
         } else {
             Tile.STATE_INACTIVE
@@ -141,7 +137,7 @@ class BypassTileService : TileService() {
 
     companion object {
         private const val TAG = "BypassTileService"
-        private const val TILE_ROOT_TIMEOUT_MS = 4_000L
+        private const val TILE_ROOT_TIMEOUT_MS = 10_000L
 
         fun requestRefresh(context: Context) {
             try {
