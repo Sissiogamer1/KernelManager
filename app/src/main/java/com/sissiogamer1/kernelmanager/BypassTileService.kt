@@ -1,9 +1,7 @@
 package com.sissiogamer1.kernelmanager
 
-import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.service.quicksettings.Tile
@@ -34,40 +32,25 @@ class BypassTileService : TileService() {
         busy = true
         scope.launch {
             try {
-                val current = withContext(Dispatchers.IO) { loadBypassStatus() }
-                status = current
-                if (!current.supported) {
-                    render(current)
-                    Toast.makeText(
-                        applicationContext,
-                        getString(R.string.tile_bypass_unsupported_kernel),
-                        Toast.LENGTH_LONG,
-                    ).show()
-                    openApp()
-                    return@launch
-                }
                 val result = withContext(Dispatchers.IO) {
-                    setBypassCharging(!current.enabled, TILE_ROOT_TIMEOUT_MS)
+                    toggleBypassCharging(TILE_ROOT_TIMEOUT_MS)
                 }
-                val updated = withContext(Dispatchers.IO) { loadBypassStatus() }
-                status = updated
-                render(updated)
-                if (result.isFailure) {
-                    Log.w(TAG, "Bypass toggle failed: ${result.exceptionOrNull()?.message}")
-                    val message = result.exceptionOrNull()?.message
-                        ?: getString(R.string.tile_bypass_error)
+                result.onSuccess { updated ->
+                    status = updated
+                    render(updated)
+                }.onFailure { error ->
+                    val message = error.message ?: getString(R.string.tile_bypass_error)
+                    Log.w(TAG, "Bypass toggle failed: $message")
+                    renderError(message)
                     Toast.makeText(applicationContext, message, Toast.LENGTH_LONG).show()
-                    openApp()
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "Bypass toggle failed", e)
-                Toast.makeText(
-                    applicationContext,
-                    e.message ?: getString(R.string.tile_bypass_error),
-                    Toast.LENGTH_LONG,
-                ).show()
+                val message = e.message ?: getString(R.string.tile_bypass_error)
+                renderError(message)
+                Toast.makeText(applicationContext, message, Toast.LENGTH_LONG).show()
             } finally {
                 busy = false
             }
@@ -83,7 +66,9 @@ class BypassTileService : TileService() {
         if (busy) return
         scope.launch {
             try {
-                val updated = withContext(Dispatchers.IO) { loadBypassStatus() }
+                val updated = withContext(Dispatchers.IO) {
+                    loadBypassStatus(TILE_ROOT_TIMEOUT_MS)
+                }
                 if (!busy) {
                     status = updated
                     render(updated)
@@ -117,27 +102,20 @@ class BypassTileService : TileService() {
         tile.updateTile()
     }
 
-    private fun openApp() {
-        val intent = Intent(this, MainActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    private fun renderError(message: String) {
+        val tile = qsTile ?: return
+        tile.label = getString(R.string.tile_bypass_label)
+        tile.icon = Icon.createWithResource(this, R.drawable.ic_bypass_tile)
+        tile.state = Tile.STATE_INACTIVE
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            tile.subtitle = message.lineSequence().firstOrNull()?.take(48).orEmpty()
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            val pendingIntent = PendingIntent.getActivity(
-                this,
-                0,
-                intent,
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            )
-            startActivityAndCollapse(pendingIntent)
-        } else {
-            @Suppress("DEPRECATION")
-            startActivityAndCollapse(intent)
-        }
+        tile.updateTile()
     }
 
     companion object {
         private const val TAG = "BypassTileService"
-        private const val TILE_ROOT_TIMEOUT_MS = 10_000L
+        private const val TILE_ROOT_TIMEOUT_MS = 15_000L
 
         fun requestRefresh(context: Context) {
             try {

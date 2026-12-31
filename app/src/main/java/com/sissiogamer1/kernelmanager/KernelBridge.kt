@@ -285,23 +285,91 @@ data class BypassStatus(
     val active: Boolean,
 )
 
-private fun readBatterySysfs(name: String): String {
+private fun readBatterySysfs(name: String): String? {
     return runCatching {
         File("/sys/class/power_supply/battery/$name").readText().trim()
-    }.getOrDefault("")
+    }.getOrNull()
 }
 
-fun loadBypassStatus(): BypassStatus {
+fun loadBypassStatus(timeoutMs: Long = 0): BypassStatus {
     val procVersion = runCatching { File("/proc/version").readText().trim() }.getOrDefault("")
     val isSuzumi = procVersion.contains("suzumi-gki", ignoreCase = true)
-    val supported = isSuzumi && readBatterySysfs("bypass_charging_supported") == "1"
-    val enabled = supported && readBatterySysfs("bypass_charging") == "1"
-    val active = supported && readBatterySysfs("bypass_charging_active") == "1"
+    if (!isSuzumi) {
+        return BypassStatus(
+            isSuzumi = false,
+            supported = false,
+            enabled = false,
+            active = false,
+        )
+    }
+    val directSupported = readBatterySysfs("bypass_charging_supported")
+    val directEnabled = readBatterySysfs("bypass_charging")
+    val directActive = readBatterySysfs("bypass_charging_active")
+    if (directSupported != null && directEnabled != null && directActive != null) {
+        val supported = directSupported == "1"
+        return BypassStatus(
+            isSuzumi = true,
+            supported = supported,
+            enabled = supported && directEnabled == "1",
+            active = supported && directActive == "1",
+        )
+    }
+    val script = listOf(
+        "cat /sys/class/power_supply/battery/bypass_charging_supported 2>/dev/null",
+        "echo __SEP__",
+        "cat /sys/class/power_supply/battery/bypass_charging 2>/dev/null",
+        "echo __SEP__",
+        "cat /sys/class/power_supply/battery/bypass_charging_active 2>/dev/null",
+        "exit 0",
+    ).joinToString("\n")
+    val result = runRoot(script, timeoutMs)
+    val parts = result.output.split("__SEP__").map { it.trim() }
+    val supportedRaw = firstLine(parts.getOrNull(0))
+    val enabledRaw = firstLine(parts.getOrNull(1))
+    val activeRaw = firstLine(parts.getOrNull(2))
+    val supported = supportedRaw == "1"
     return BypassStatus(
-        isSuzumi = isSuzumi,
+        isSuzumi = true,
         supported = supported,
-        enabled = enabled,
-        active = active,
+        enabled = supported && enabledRaw == "1",
+        active = supported && activeRaw == "1",
+    )
+}
+
+fun toggleBypassCharging(timeoutMs: Long = 0): Result<BypassStatus> {
+    val script = listOf(
+        "p=/sys/class/power_supply/battery/bypass_charging",
+        "s=/sys/class/power_supply/battery/bypass_charging_supported",
+        "if [ \"\$(cat \$s 2>/dev/null)\" != \"1\" ]; then " +
+            "echo \"Bypass charging is not supported by this kernel\"; exit 2; fi",
+        "if [ \"\$(cat \$p 2>/dev/null)\" = \"1\" ]; then n=0; else n=1; fi",
+        "echo \"\$n\" > \"\$p\" || exit 3",
+        "echo __SEP__",
+        "cat \"\$p\" 2>/dev/null",
+        "echo __SEP__",
+        "cat \"\${p}_active\" 2>/dev/null",
+        "echo __SEP__",
+        "cat \"\$s\" 2>/dev/null",
+        "exit 0",
+    ).joinToString("\n")
+    val result = runRoot(script, timeoutMs)
+    if (result.exitCode != 0) {
+        val message = result.output.lineSequence().firstOrNull()?.trim().orEmpty()
+        return Result.failure(
+            IllegalStateException(message.ifEmpty { "Unable to update bypass charging" }),
+        )
+    }
+    val parts = result.output.split("__SEP__").map { it.trim() }
+    val enabled = firstLine(parts.getOrNull(1)) == "1"
+    val active = firstLine(parts.getOrNull(2)) == "1"
+    val supported = firstLine(parts.getOrNull(3)) == "1"
+    return Result.success(
+        BypassStatus(
+            isSuzumi = true,
+            supported = supported,
+            enabled = supported && enabled,
+            active = supported && active,
+        ),
     )
 }
 
