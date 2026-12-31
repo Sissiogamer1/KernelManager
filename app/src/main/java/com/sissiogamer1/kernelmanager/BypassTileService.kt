@@ -20,6 +20,7 @@ class BypassTileService : TileService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var status: BypassStatus? = null
     private var busy = false
+    private var generation = 0
 
     override fun onStartListening() {
         super.onStartListening()
@@ -30,11 +31,13 @@ class BypassTileService : TileService() {
         super.onClick()
         if (busy) return
         busy = true
+        val clickGeneration = ++generation
         scope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
                     toggleBypassCharging(TILE_ROOT_TIMEOUT_MS)
                 }
+                if (clickGeneration != generation) return@launch
                 result.onSuccess { updated ->
                     status = updated
                     render(updated)
@@ -64,12 +67,13 @@ class BypassTileService : TileService() {
 
     private fun refresh() {
         if (busy) return
+        val refreshGeneration = ++generation
         scope.launch {
             try {
                 val updated = withContext(Dispatchers.IO) {
                     loadBypassStatus(TILE_ROOT_TIMEOUT_MS)
                 }
-                if (!busy) {
+                if (!busy && refreshGeneration == generation && updated != null) {
                     status = updated
                     render(updated)
                 }

@@ -61,6 +61,14 @@ private fun firstLine(value: String?): String {
     return value?.lineSequence()?.firstOrNull()?.trim().orEmpty()
 }
 
+private fun parseBinaryValue(value: String?): Boolean? {
+    return when (firstLine(value)) {
+        "1" -> true
+        "0" -> false
+        else -> null
+    }
+}
+
 private fun runCommand(vararg command: String): String {
     return try {
         val process = ProcessBuilder(*command)
@@ -181,6 +189,9 @@ fun loadRootKernelInfo(context: Context, base: KernelInfo): KernelInfo {
     val result = runRoot(script)
     val parts = result.output.split("__SEP__").map { it.trim() }
     val rootAvailable = parts.getOrNull(0)?.contains("uid=0") == true
+    if (!rootAvailable && base.rootAvailable) {
+        return base
+    }
     val rootContext = firstLine(parts.getOrNull(1)).lowercase()
     val ksuManagerPackage = firstLine(parts.getOrNull(2))
         .takeIf { it.matches(Regex("[A-Za-z0-9_.]+")) && !it.contains("not found") }
@@ -195,10 +206,10 @@ fun loadRootKernelInfo(context: Context, base: KernelInfo): KernelInfo {
     val susfsLine = parts.getOrNull(7).orEmpty()
     val susfsVersion = Regex("version:\\s*(\\S+)").find(susfsLine)?.groupValues?.get(1)
     val adbDirs = parts.getOrNull(8).orEmpty()
-    val bypassSupportedRaw = firstLine(parts.getOrNull(9))
-    val bypassEnabledRaw = firstLine(parts.getOrNull(10))
-    val bypassActiveRaw = firstLine(parts.getOrNull(11))
-    val bypassDiagnostics = firstLine(parts.getOrNull(12))
+    val bypassSupportedRaw = parseBinaryValue(parts.getOrNull(9))
+    val bypassEnabledRaw = parseBinaryValue(parts.getOrNull(10))
+    val bypassActiveRaw = parseBinaryValue(parts.getOrNull(11))
+    val bypassDiagnosticsRaw = firstLine(parts.getOrNull(12))
     val ksudKernelVersion = Regex("version:\\s*(\\d+)").find(ksudInfo)?.groupValues?.get(1)
 
     val activeRoot = when {
@@ -246,18 +257,35 @@ fun loadRootKernelInfo(context: Context, base: KernelInfo): KernelInfo {
         else -> "Not detected"
     }
 
+    val bypassSupported = if (base.isSuzumi && rootAvailable && bypassSupportedRaw != null) {
+        bypassSupportedRaw
+    } else {
+        base.bypassSupported
+    }
+    val bypassEnabled = if (rootAvailable && bypassEnabledRaw != null) {
+        bypassEnabledRaw
+    } else {
+        base.bypassEnabled
+    }
+    val bypassActive = if (rootAvailable && bypassActiveRaw != null) {
+        bypassActiveRaw
+    } else {
+        base.bypassActive
+    }
+    val bypassDiagnostics = bypassDiagnosticsRaw.ifEmpty { base.bypassDiagnostics }
+
     return base.copy(
         rootManager = rootManager,
         rootAvailable = rootAvailable,
         susfsVersion = susfsDisplay,
-        bypassSupported = base.isSuzumi && rootAvailable && bypassSupportedRaw == "1",
-        bypassEnabled = rootAvailable && bypassEnabledRaw == "1",
-        bypassActive = rootAvailable && bypassActiveRaw == "1",
+        bypassSupported = bypassSupported,
+        bypassEnabled = bypassEnabled,
+        bypassActive = bypassActive,
         bypassDiagnostics = bypassDiagnostics,
     )
 }
 
-fun loadBypassState(base: KernelInfo): KernelInfo {
+fun loadBypassState(base: KernelInfo): KernelInfo? {
     val script = listOf(
         "cat /sys/class/power_supply/battery/bypass_charging 2>/dev/null",
         "echo __SEP__",
@@ -267,10 +295,11 @@ fun loadBypassState(base: KernelInfo): KernelInfo {
         "exit 0",
     ).joinToString("\n")
     val result = runRoot(script)
+    if (result.exitCode != 0) return null
     val parts = result.output.split("__SEP__").map { it.trim() }
-    val enabled = firstLine(parts.getOrNull(0)) == "1"
-    val active = firstLine(parts.getOrNull(1)) == "1"
-    val diagnostics = firstLine(parts.getOrNull(2))
+    val enabled = parseBinaryValue(parts.getOrNull(0)) ?: return null
+    val active = parseBinaryValue(parts.getOrNull(1)) ?: return null
+    val diagnostics = firstLine(parts.getOrNull(2)).ifEmpty { base.bypassDiagnostics }
     return base.copy(
         bypassEnabled = base.rootAvailable && enabled,
         bypassActive = base.rootAvailable && active,
@@ -283,6 +312,7 @@ data class BypassStatus(
     val supported: Boolean,
     val enabled: Boolean,
     val active: Boolean,
+    val diagnostics: String = "",
 )
 
 private fun readBatterySysfs(name: String): String? {
@@ -291,8 +321,9 @@ private fun readBatterySysfs(name: String): String? {
     }.getOrNull()
 }
 
-fun loadBypassStatus(timeoutMs: Long = 0): BypassStatus {
-    val procVersion = runCatching { File("/proc/version").readText().trim() }.getOrDefault("")
+fun loadBypassStatus(timeoutMs: Long = 0): BypassStatus? {
+    val procVersion = runCatching { File("/proc/version").readText().trim() }.getOrNull()
+        ?: return null
     val isSuzumi = procVersion.contains("suzumi-gki", ignoreCase = true)
     if (!isSuzumi) {
         return BypassStatus(
@@ -302,16 +333,15 @@ fun loadBypassStatus(timeoutMs: Long = 0): BypassStatus {
             active = false,
         )
     }
-    val directSupported = readBatterySysfs("bypass_charging_supported")
-    val directEnabled = readBatterySysfs("bypass_charging")
-    val directActive = readBatterySysfs("bypass_charging_active")
+    val directSupported = parseBinaryValue(readBatterySysfs("bypass_charging_supported"))
+    val directEnabled = parseBinaryValue(readBatterySysfs("bypass_charging"))
+    val directActive = parseBinaryValue(readBatterySysfs("bypass_charging_active"))
     if (directSupported != null && directEnabled != null && directActive != null) {
-        val supported = directSupported == "1"
         return BypassStatus(
             isSuzumi = true,
-            supported = supported,
-            enabled = supported && directEnabled == "1",
-            active = supported && directActive == "1",
+            supported = directSupported,
+            enabled = directSupported && directEnabled,
+            active = directSupported && directActive,
         )
     }
     val script = listOf(
@@ -323,16 +353,16 @@ fun loadBypassStatus(timeoutMs: Long = 0): BypassStatus {
         "exit 0",
     ).joinToString("\n")
     val result = runRoot(script, timeoutMs)
+    if (result.exitCode != 0) return null
     val parts = result.output.split("__SEP__").map { it.trim() }
-    val supportedRaw = firstLine(parts.getOrNull(0))
-    val enabledRaw = firstLine(parts.getOrNull(1))
-    val activeRaw = firstLine(parts.getOrNull(2))
-    val supported = supportedRaw == "1"
+    val supported = parseBinaryValue(parts.getOrNull(0)) ?: return null
+    val enabled = parseBinaryValue(parts.getOrNull(1)) ?: return null
+    val active = parseBinaryValue(parts.getOrNull(2)) ?: return null
     return BypassStatus(
         isSuzumi = true,
         supported = supported,
-        enabled = supported && enabledRaw == "1",
-        active = supported && activeRaw == "1",
+        enabled = supported && enabled,
+        active = supported && active,
     )
 }
 
@@ -360,9 +390,12 @@ fun toggleBypassCharging(timeoutMs: Long = 0): Result<BypassStatus> {
         )
     }
     val parts = result.output.split("__SEP__").map { it.trim() }
-    val enabled = firstLine(parts.getOrNull(1)) == "1"
-    val active = firstLine(parts.getOrNull(2)) == "1"
-    val supported = firstLine(parts.getOrNull(3)) == "1"
+    val enabled = parseBinaryValue(parts.getOrNull(1))
+        ?: return Result.failure(IllegalStateException("Kernel did not report bypass state"))
+    val active = parseBinaryValue(parts.getOrNull(2))
+        ?: return Result.failure(IllegalStateException("Kernel did not report bypass state"))
+    val supported = parseBinaryValue(parts.getOrNull(3))
+        ?: return Result.failure(IllegalStateException("Kernel did not report bypass state"))
     return Result.success(
         BypassStatus(
             isSuzumi = true,
@@ -373,22 +406,45 @@ fun toggleBypassCharging(timeoutMs: Long = 0): Result<BypassStatus> {
     )
 }
 
-fun setBypassCharging(enable: Boolean, timeoutMs: Long = 0): Result<Unit> {
+fun setBypassCharging(enable: Boolean, timeoutMs: Long = 0): Result<BypassStatus> {
     val value = if (enable) "1" else "0"
-    val result = runRoot(
-        "echo $value > /sys/class/power_supply/battery/bypass_charging && " +
-            "cat /sys/class/power_supply/battery/bypass_charging",
-        timeoutMs,
-    )
+    val script = listOf(
+        "p=/sys/class/power_supply/battery/bypass_charging",
+        "s=/sys/class/power_supply/battery/bypass_charging_supported",
+        "echo \"$value\" > \"\$p\" || exit 3",
+        "echo __SEP__",
+        "cat \"\$p\" 2>/dev/null",
+        "echo __SEP__",
+        "cat \"\${p}_active\" 2>/dev/null",
+        "echo __SEP__",
+        "cat \"\$s\" 2>/dev/null",
+        "echo __SEP__",
+        "cat \"\${p}_diagnostics\" 2>/dev/null",
+        "exit 0",
+    ).joinToString("\n")
+    val result = runRoot(script, timeoutMs)
     if (result.exitCode != 0) {
         val message = result.output.lineSequence().firstOrNull()?.trim().orEmpty()
         return Result.failure(
             IllegalStateException(message.ifEmpty { "Root access is required to toggle bypass charging" }),
         )
     }
-    val readBack = result.output.lineSequence().lastOrNull()?.trim().orEmpty()
-    if (readBack != value) {
+    val parts = result.output.split("__SEP__").map { it.trim() }
+    val readBack = parseBinaryValue(parts.getOrNull(1))
+        ?: return Result.failure(IllegalStateException("Kernel did not report bypass state"))
+    if (readBack != enable) {
         return Result.failure(IllegalStateException("Kernel did not accept the bypass value"))
     }
-    return Result.success(Unit)
+    val active = parseBinaryValue(parts.getOrNull(2)) ?: false
+    val supported = parseBinaryValue(parts.getOrNull(3)) ?: true
+    val diagnostics = firstLine(parts.getOrNull(4))
+    return Result.success(
+        BypassStatus(
+            isSuzumi = true,
+            supported = supported,
+            enabled = supported && readBack,
+            active = supported && active,
+            diagnostics = diagnostics,
+        ),
+    )
 }

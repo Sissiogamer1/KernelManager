@@ -48,6 +48,7 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.expressiveLightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -65,6 +66,9 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -143,7 +147,10 @@ private fun KernelManagerApp() {
     var bypassBusy by remember { mutableStateOf(false) }
     var bypassError by remember { mutableStateOf<String?>(null) }
     var showUnsupportedDialog by remember { mutableStateOf(false) }
+    var resumed by remember { mutableStateOf(false) }
+    var hasResumed by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val lifecycleOwner = context as? LifecycleOwner
 
     LaunchedEffect(Unit) {
         val basic = withContext(Dispatchers.IO) {
@@ -160,39 +167,93 @@ private fun KernelManagerApp() {
         }
     }
 
+    DisposableEffect(lifecycleOwner) {
+        val observer = if (lifecycleOwner == null) {
+            null
+        } else {
+            LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_RESUME -> {
+                        resumed = true
+                        if (!hasResumed) {
+                            hasResumed = true
+                        } else if (!bypassBusy) {
+                            scope.launch {
+                                val base = kernelInfo ?: withContext(Dispatchers.IO) {
+                                    loadBasicKernelInfo()
+                                }
+                                val updated = withContext(Dispatchers.IO) {
+                                    loadRootKernelInfo(context, base)
+                                }
+                                kernelInfo = updated
+                                bypassError = null
+                                BypassTileService.requestRefresh(context)
+                            }
+                        }
+                    }
+                    Lifecycle.Event.ON_PAUSE -> resumed = false
+                    else -> {}
+                }
+            }
+        }
+        if (lifecycleOwner != null && observer != null) {
+            lifecycleOwner.lifecycle.addObserver(observer)
+        }
+        onDispose {
+            if (lifecycleOwner != null && observer != null) {
+                lifecycleOwner.lifecycle.removeObserver(observer)
+            }
+        }
+    }
+
     val toggleBypass: (Boolean) -> Unit = { checked ->
         if (!bypassBusy) {
             bypassBusy = true
             bypassError = null
             scope.launch {
-                val result = withContext(Dispatchers.IO) {
-                    setBypassCharging(checked)
-                }
                 val base = kernelInfo ?: withContext(Dispatchers.IO) {
                     loadBasicKernelInfo()
                 }
-                kernelInfo = withContext(Dispatchers.IO) {
-                    loadRootKernelInfo(context, base)
+                val result = withContext(Dispatchers.IO) {
+                    setBypassCharging(checked)
                 }
-                BypassTileService.requestRefresh(context)
-                if (result.isFailure) {
+                val status = result.getOrNull()
+                if (status != null) {
+                    kernelInfo = base.copy(
+                        bypassSupported = base.isSuzumi && base.rootAvailable && status.supported,
+                        bypassEnabled = status.enabled,
+                        bypassActive = status.active,
+                        bypassDiagnostics = status.diagnostics.ifEmpty {
+                            base.bypassDiagnostics
+                        },
+                    )
+                } else {
                     bypassError = result.exceptionOrNull()?.message
                         ?: "Unable to update bypass charging"
+                    val updated = withContext(Dispatchers.IO) {
+                        loadBypassState(base)
+                    }
+                    if (updated != null) {
+                        kernelInfo = updated
+                    }
                 }
+                BypassTileService.requestRefresh(context)
                 bypassBusy = false
             }
         }
     }
 
-    LaunchedEffect(kernelInfo?.bypassEnabled, kernelInfo?.rootAvailable, bypassBusy) {
-        if (!bypassBusy && kernelInfo?.rootAvailable == true && kernelInfo?.bypassEnabled == true) {
+    LaunchedEffect(kernelInfo?.isSuzumi, kernelInfo?.rootAvailable, bypassBusy, resumed) {
+        if (resumed && !bypassBusy && kernelInfo?.rootAvailable == true &&
+            kernelInfo?.isSuzumi == true
+        ) {
             while (true) {
                 delay(1000)
                 val base = kernelInfo ?: break
                 val updated = withContext(Dispatchers.IO) {
                     loadBypassState(base)
                 }
-                if (updated != kernelInfo) {
+                if (updated != null && updated != kernelInfo) {
                     kernelInfo = updated
                 }
             }
