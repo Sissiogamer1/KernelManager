@@ -11,6 +11,7 @@ Package: `com.sissiogamer1.kernelmanager`
 - Device model, Android API level, and custom ROM
 - Dark theme, absolute black mode, and System Monet wallpaper colors
 - Charging bypass toggle for Suzumi GKI kernels
+- Quick Settings tile for charging bypass
 
 Kernel-specific features require a Suzumi GKI kernel and root access. On other kernels the app shows an unsupported kernel warning and hides the kernel controls.
 
@@ -36,7 +37,7 @@ The app only writes `1` or `0` to:
 /sys/class/power_supply/battery/bypass_charging
 ```
 
-The kernel handles pause timing and MIVR adjustment. Root access is required to toggle it.
+The kernel handles pause timing and MIVR adjustment. Root access is required to toggle it. The same toggle is also available from the Quick Settings tile after adding it from the Quick Settings edit screen.
 
 ## Build
 

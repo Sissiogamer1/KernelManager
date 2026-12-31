@@ -1,4 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Kernel Manager</string>
+    <string name="tile_bypass_label">Bypass charging</string>
+    <string name="tile_bypass_paused">Charging paused</string>
+    <string name="tile_bypass_on">On</string>
+    <string name="tile_bypass_off">Off</string>
+    <string name="tile_bypass_unavailable">Unavailable</string>
+    <string name="tile_bypass_error">Unable to update bypass charging</string>
 </resources>
