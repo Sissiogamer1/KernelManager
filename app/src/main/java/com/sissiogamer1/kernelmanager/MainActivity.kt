@@ -168,14 +168,13 @@ private fun KernelManagerApp() {
         val basic = withContext(Dispatchers.IO) {
             loadBasicKernelInfo()
         }
-        kernelInfo = basic
-        if (!basic.isSuzumi) {
+        val loaded = withContext(Dispatchers.IO) {
+            loadRootKernelInfo(context, basic)
+        }
+        kernelInfo = loaded
+        if (!loaded.isSuzumi) {
             showUnsupportedDialog = true
         } else {
-            val loaded = withContext(Dispatchers.IO) {
-                loadRootKernelInfo(context, basic)
-            }
-            kernelInfo = loaded
             syncBypassStore(loaded)
             BypassTileService.requestRefresh(context)
         }

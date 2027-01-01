@@ -104,17 +104,23 @@ private fun resolvePackage(context: Context, packageName: String): Pair<String, 
 
 fun loadBasicKernelInfo(): KernelInfo {
     val procVersion = runCatching { File("/proc/version").readText().trim() }.getOrDefault("")
+    val sysOsRelease = runCatching {
+        File("/proc/sys/kernel/osrelease").readText().trim()
+    }.getOrDefault("")
     val unameAll = runCommand("uname", "-a")
     val unameVersion = runCommand("uname", "-v")
     val unameRelease = runCommand("uname", "-r")
     val osVersion = System.getProperty("os.version").orEmpty()
-    val kernelText = listOf(procVersion, unameAll, unameVersion, osVersion)
+    val kernelText = listOf(procVersion, sysOsRelease, unameAll, unameVersion, osVersion)
         .filter { it.isNotBlank() }
         .joinToString("\n")
     val release = Regex("^Linux version (\\S+)")
         .find(procVersion)
         ?.groupValues
         ?.get(1)
+        ?: sysOsRelease.lineSequence().firstOrNull()?.trim()?.takeIf {
+            it.isNotEmpty() && !it.contains(' ')
+        }
         ?: unameRelease.lineSequence().firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }
         ?: Regex("\\b(\\d+\\.\\d+\\.\\d+\\S*)").find(kernelText)?.groupValues?.get(1)
         ?: "Unknown"
@@ -184,6 +190,12 @@ fun loadRootKernelInfo(context: Context, base: KernelInfo): KernelInfo {
         "cat /sys/class/power_supply/battery/bypass_charging_active 2>/dev/null",
         "echo __SEP__",
         "cat /sys/class/power_supply/battery/bypass_charging_diagnostics 2>/dev/null",
+        "echo __SEP__",
+        "cat /proc/version 2>/dev/null",
+        "echo __SEP__",
+        "cat /proc/sys/kernel/osrelease 2>/dev/null",
+        "echo __SEP__",
+        "cat /proc/sys/kernel/version 2>/dev/null",
         "exit 0",
     ).joinToString("\n")
     val result = runRoot(script)
@@ -210,6 +222,11 @@ fun loadRootKernelInfo(context: Context, base: KernelInfo): KernelInfo {
     val bypassEnabledRaw = parseBinaryValue(parts.getOrNull(10))
     val bypassActiveRaw = parseBinaryValue(parts.getOrNull(11))
     val bypassDiagnosticsRaw = firstLine(parts.getOrNull(12))
+    val rootProcVersion = parts.getOrNull(13).orEmpty().trim()
+    val rootOsRelease = parts.getOrNull(14).orEmpty().lineSequence().firstOrNull()?.trim().orEmpty()
+    val rootKernelText = listOf(rootProcVersion, rootOsRelease)
+        .filter { it.isNotBlank() }
+        .joinToString("\n")
     val ksudKernelVersion = Regex("version:\\s*(\\d+)").find(ksudInfo)?.groupValues?.get(1)
 
     val activeRoot = when {
@@ -257,7 +274,19 @@ fun loadRootKernelInfo(context: Context, base: KernelInfo): KernelInfo {
         else -> "Not detected"
     }
 
-    val bypassSupported = if (base.isSuzumi && rootAvailable && bypassSupportedRaw != null) {
+    val rootRelease = Regex("^Linux version (\\S+)")
+        .find(rootProcVersion)
+        ?.groupValues
+        ?.get(1)
+        ?: rootOsRelease.takeIf { it.isNotEmpty() && !it.contains(' ') }
+        ?: base.release
+    val rootBuildDate = Regex(
+        "((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) [A-Z][a-z]{2} +\\d{1,2} \\d{2}:\\d{2}:\\d{2} \\S+ \\d{4})",
+    ).find(rootProcVersion)?.groupValues?.get(1) ?: base.buildDate
+    val isSuzumi = base.isSuzumi ||
+        rootRelease.contains("suzumi", ignoreCase = true) ||
+        rootKernelText.contains("suzumi-gki", ignoreCase = true)
+    val bypassSupported = if (isSuzumi && rootAvailable && bypassSupportedRaw != null) {
         bypassSupportedRaw
     } else {
         base.bypassSupported
@@ -275,6 +304,9 @@ fun loadRootKernelInfo(context: Context, base: KernelInfo): KernelInfo {
     val bypassDiagnostics = bypassDiagnosticsRaw.ifEmpty { base.bypassDiagnostics }
 
     return base.copy(
+        release = rootRelease,
+        buildDate = rootBuildDate,
+        isSuzumi = isSuzumi,
         rootManager = rootManager,
         rootAvailable = rootAvailable,
         susfsVersion = susfsDisplay,
@@ -321,10 +353,39 @@ private fun readBatterySysfs(name: String): String? {
     }.getOrNull()
 }
 
+private fun readKernelIdentityText(timeoutMs: Long = 0): String {
+    val directProcVersion = runCatching {
+        File("/proc/version").readText().trim()
+    }.getOrDefault("")
+    val directOsRelease = runCatching {
+        File("/proc/sys/kernel/osrelease").readText().trim()
+    }.getOrDefault("")
+    val direct = listOf(directProcVersion, directOsRelease)
+        .filter { it.isNotBlank() }
+        .joinToString("\n")
+    if (direct.contains("suzumi-gki", ignoreCase = true) ||
+        direct.contains("suzumi", ignoreCase = true)
+    ) {
+        return direct
+    }
+    val script = listOf(
+        "cat /proc/version 2>/dev/null",
+        "echo __SEP__",
+        "cat /proc/sys/kernel/osrelease 2>/dev/null",
+        "exit 0",
+    ).joinToString("\n")
+    val result = runRoot(script, timeoutMs)
+    if (result.exitCode != 0) return direct
+    val parts = result.output.split("__SEP__").map { it.trim() }
+    return (parts + direct)
+        .filter { it.isNotBlank() }
+        .joinToString("\n")
+}
+
 fun loadBypassStatus(timeoutMs: Long = 0): BypassStatus? {
-    val procVersion = runCatching { File("/proc/version").readText().trim() }.getOrNull()
-        ?: return null
-    val isSuzumi = procVersion.contains("suzumi-gki", ignoreCase = true)
+    val kernelText = readKernelIdentityText(timeoutMs)
+    val isSuzumi = kernelText.contains("suzumi-gki", ignoreCase = true) ||
+        kernelText.contains("suzumi", ignoreCase = true)
     if (!isSuzumi) {
         return BypassStatus(
             isSuzumi = false,
